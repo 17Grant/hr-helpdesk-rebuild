@@ -1,0 +1,235 @@
+// Prisma Schema for HR Helpdesk
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  EMPLOYEE
+  HR_AGENT
+  ADMIN
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model User {
+  id              String         @id @default(uuid())
+  email           String         @unique
+  name            String
+  password        String
+  role            Role           @default(EMPLOYEE)
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  // Tickets created by this user
+  ticketsCreated  Ticket[]       @relation("TicketCreator")
+  // Tickets assigned to this user (HR Agent)
+  ticketsAssigned Ticket[]       @relation("TicketAssignee")
+  comments        Comment[]
+  logs            SystemLog[]
+  refreshTokens   RefreshToken[]
+  kbArticles      KnowledgeArticle[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([token])
+  @@index([userId])
+}
+
+model Category {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tickets    Ticket[]
+  kbArticles KnowledgeArticle[]
+}
+
+model Ticket {
+  id             String       @id @default(uuid())
+  ticketNumber   String       @unique
+  title          String
+  description    String
+  priority       Priority     @default(MEDIUM)
+  status         TicketStatus @default(OPEN)
+  
+  // Category (null = uncategorized)
+  categoryId     String?
+  category       Category?    @relation(fields: [categoryId], references: [id])
+  
+  // ML prediction data
+  mlCategory     String?
+  mlConfidence   Float?
+  mlSuggested    Boolean      @default(false)
+  
+  // Creator
+  creatorId      String
+  creator        User         @relation("TicketCreator", fields: [creatorId], references: [id])
+  
+  // Assigned HR Agent
+  assigneeId     String?
+  assignee       User?        @relation("TicketAssignee", fields: [assigneeId], references: [id])
+  
+  // Resolution
+  resolvedAt     DateTime?
+  resolutionNote String?
+  
+  // File attachments (JSON array of paths)
+  attachments    String[]
+  
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  comments       Comment[]
+  history        TicketHistory[]
+
+  @@index([status])
+  @@index([creatorId])
+  @@index([assigneeId])
+  @@index([categoryId])
+  @@index([createdAt])
+  @@map("tickets") 
+}
+
+model Comment {
+  id         String   @id @default(uuid())
+  content    String
+  isInternal Boolean  @default(false)  // Internal = only agents/admin can see
+  
+  ticketId   String
+  ticket     Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  authorId   String
+  author     User     @relation(fields: [authorId], references: [id])
+  
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([ticketId])
+  @@index([authorId])
+}
+
+model TicketHistory {
+  id        String   @id @default(uuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  action    String   // "status_changed", "assigned", "category_set", etc.
+  details   String   // Human-readable description
+  oldValue  String?
+  newValue  String?
+  
+  actorName String   // Name of user who made the change
+  actorRole String   // Role at time of action
+  
+  createdAt DateTime @default(now())
+
+  @@index([ticketId])
+  @@index([createdAt])
+}
+
+model SystemLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  
+  action    String
+  details   String
+  ipAddress String?
+  userAgent String?
+  
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model AppSettings {
+  id                    String   @id @default("singleton")
+  mlConfidenceThreshold Float    @default(0.6)
+  smtpHost              String?
+  smtpPort              Int?
+  smtpUser              String?
+  smtpPass              String?
+  emailFrom             String?
+  maxFileSizeMb         Int      @default(5)
+  updatedAt             DateTime @updatedAt
+}
+
+model KnowledgeArticle {
+  id           String   @id @default(uuid())
+  title        String
+  content      String
+  summary      String?
+
+  categoryId   String?
+  category     Category? @relation(fields: [categoryId], references: [id])
+
+  authorId     String
+  author       User      @relation(fields: [authorId], references: [id])
+
+  isPublished  Boolean   @default(true)
+  viewCount    Int       @default(0)
+
+  // Populated by a Postgres trigger (see kb_migration.sql) from title + content.
+  // Marked Unsupported so Prisma Client ignores it; query it with $queryRaw.
+  searchVector Unsupported("tsvector")?
+
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  attachments  KnowledgeAttachment[]
+
+  @@index([categoryId])
+  @@index([authorId])
+  @@index([isPublished])
+  @@index([createdAt])
+  @@map("knowledge_articles")
+}
+
+model KnowledgeAttachment {
+  id         String   @id @default(uuid())
+
+  articleId  String
+  article    KnowledgeArticle @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  fileName   String   // original filename shown to users
+  filePath   String   // e.g. /uploads/kb/<generated>.pdf
+  fileSize   Int?     // bytes
+  mimeType   String?
+
+  uploadedAt DateTime @default(now())
+
+  @@index([articleId])
+  @@map("knowledge_attachments")
+}
