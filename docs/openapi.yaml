@@ -1,0 +1,749 @@
+openapi: 3.0.0
+info:
+  title: HR Helpdesk API
+  version: 1.0.0
+  description: |
+    Complete REST API for the HR Helpdesk system, including ticket management,
+    role-based access control (Employee / HR Agent / Admin), ML-powered
+    auto-categorization, and admin analytics.
+
+servers:
+  - url: http://localhost:4000/api
+    description: Local development
+
+tags:
+  - name: Auth
+  - name: Tickets
+  - name: Users
+  - name: Categories
+  - name: Analytics
+  - name: Settings
+  - name: ML
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { type: string, enum: [EMPLOYEE, HR_AGENT, ADMIN] }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    Category:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        isActive: { type: boolean }
+
+    Ticket:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        ticketNumber: { type: string, example: TKT-0001 }
+        title: { type: string }
+        description: { type: string }
+        priority: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        status: { type: string, enum: [OPEN, IN_PROGRESS, RESOLVED, CLOSED] }
+        categoryId: { type: string, nullable: true }
+        category: { $ref: '#/components/schemas/Category' }
+        mlCategory: { type: string, nullable: true }
+        mlConfidence: { type: number, nullable: true }
+        mlSuggested: { type: boolean }
+        creatorId: { type: string }
+        assigneeId: { type: string, nullable: true }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        resolutionNote: { type: string, nullable: true }
+        attachments:
+          type: array
+          items: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    Comment:
+      type: object
+      properties:
+        id: { type: string }
+        content: { type: string }
+        isInternal: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        author:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            role: { type: string }
+
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ─── AUTH ────────────────────────────────────────────────────
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Error' } }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Refresh access token using refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New token pair issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '401':
+          description: Invalid or expired refresh token
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout (revoke refresh token)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: Logged out
+
+  /auth/profile:
+    get:
+      tags: [Auth]
+      summary: Get current user's profile
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+    put:
+      tags: [Auth]
+      summary: Update current user's profile (name / password)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                currentPassword: { type: string }
+                newPassword: { type: string }
+      responses:
+        '200':
+          description: Updated profile
+
+  # ─── TICKETS ─────────────────────────────────────────────────
+  /tickets:
+    get:
+      tags: [Tickets]
+      summary: List tickets (filtered by role)
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [OPEN, IN_PROGRESS, RESOLVED, CLOSED] }
+        - in: query
+          name: priority
+          schema: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        - in: query
+          name: categoryId
+          schema: { type: string }
+        - in: query
+          name: assigneeId
+          schema: { type: string }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 20 }
+        - in: query
+          name: startDate
+          schema: { type: string, format: date }
+        - in: query
+          name: endDate
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Paginated list of tickets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tickets:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ticket' }
+                  pagination:
+                    type: object
+                    properties:
+                      page: { type: integer }
+                      limit: { type: integer }
+                      total: { type: integer }
+                      pages: { type: integer }
+
+    post:
+      tags: [Tickets]
+      summary: Create a new ticket (with optional file attachments)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [title, description]
+              properties:
+                title: { type: string }
+                description: { type: string }
+                priority: { type: string, enum: [LOW, MEDIUM, HIGH] }
+                categoryId: { type: string, nullable: true }
+                attachments:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        '201':
+          description: Ticket created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+        '400':
+          description: Validation error
+
+  /tickets/uncategorized:
+    get:
+      tags: [Tickets]
+      summary: List all uncategorized tickets (HR Agent / Admin only)
+      responses:
+        '200':
+          description: List of uncategorized tickets
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Ticket' }
+        '403':
+          description: Forbidden
+
+  /tickets/{id}:
+    get:
+      tags: [Tickets]
+      summary: Get a single ticket by ID or ticket number
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+          description: UUID or ticket number (e.g. TKT-0001)
+      responses:
+        '200':
+          description: Ticket details including comments and history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+        '404':
+          description: Not found
+        '403':
+          description: Forbidden (not your ticket)
+
+    patch:
+      tags: [Tickets]
+      summary: Update ticket status, priority, category, or assignee (HR Agent / Admin)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [OPEN, IN_PROGRESS, RESOLVED, CLOSED] }
+                priority: { type: string, enum: [LOW, MEDIUM, HIGH] }
+                categoryId: { type: string, nullable: true }
+                assigneeId: { type: string, nullable: true }
+                resolutionNote: { type: string, description: Required when status=RESOLVED }
+      responses:
+        '200':
+          description: Updated ticket
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+        '403':
+          description: Forbidden
+
+  /tickets/{id}/comments:
+    post:
+      tags: [Tickets]
+      summary: Add a comment (public or internal note)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+                isInternal: { type: boolean, description: Only HR Agents/Admins can set this }
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Comment' }
+
+  /tickets/{id}/suggest:
+    post:
+      tags: [Tickets]
+      summary: Get ML category suggestion for an uncategorized ticket
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: ML prediction
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  category: { type: string }
+                  confidence: { type: number }
+                  all_scores:
+                    type: object
+                    additionalProperties: { type: number }
+        '503':
+          description: ML service unavailable
+
+  /tickets/{id}/apply-suggestion:
+    post:
+      tags: [Tickets]
+      summary: Apply an ML-suggested (or chosen) category to a ticket
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categoryId]
+              properties:
+                categoryId: { type: string }
+      responses:
+        '200':
+          description: Category applied
+
+  /tickets/bulk-assign:
+    post:
+      tags: [Tickets]
+      summary: Bulk-assign multiple tickets to an agent (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticketIds, assigneeId]
+              properties:
+                ticketIds:
+                  type: array
+                  items: { type: string }
+                assigneeId: { type: string }
+      responses:
+        '200':
+          description: Tickets assigned
+
+  # ─── USERS ───────────────────────────────────────────────────
+  /users:
+    get:
+      tags: [Users]
+      summary: List users (Admin only)
+      parameters:
+        - in: query
+          name: role
+          schema: { type: string, enum: [EMPLOYEE, HR_AGENT, ADMIN] }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+      responses:
+        '200':
+          description: List of users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+    post:
+      tags: [Users]
+      summary: Create a new user (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name, password]
+              properties:
+                email: { type: string }
+                name: { type: string }
+                password: { type: string }
+                role: { type: string, enum: [EMPLOYEE, HR_AGENT, ADMIN] }
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+
+  /users/agents:
+    get:
+      tags: [Users]
+      summary: List all active HR agents (for assignment dropdowns)
+      responses:
+        '200':
+          description: List of agents with active ticket counts
+
+  /users/{id}:
+    patch:
+      tags: [Users]
+      summary: Update a user — role, status, password (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                role: { type: string, enum: [EMPLOYEE, HR_AGENT, ADMIN] }
+                isActive: { type: boolean }
+                password: { type: string, description: Resets the user's password }
+      responses:
+        '200':
+          description: Updated user
+    delete:
+      tags: [Users]
+      summary: Deactivate (soft-delete) a user (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: User deactivated
+
+  # ─── CATEGORIES ──────────────────────────────────────────────
+  /categories:
+    get:
+      tags: [Categories]
+      summary: List active categories
+      responses:
+        '200':
+          description: List of categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Category' }
+    post:
+      tags: [Categories]
+      summary: Create a category (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '201':
+          description: Category created
+
+  /categories/{id}:
+    patch:
+      tags: [Categories]
+      summary: Update a category (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                isActive: { type: boolean }
+      responses:
+        '200':
+          description: Updated category
+    delete:
+      tags: [Categories]
+      summary: Delete (or deactivate if in use) a category (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Category removed
+
+  # ─── ANALYTICS ───────────────────────────────────────────────
+  /analytics/dashboard:
+    get:
+      tags: [Analytics]
+      summary: Get dashboard analytics (Admin only)
+      responses:
+        '200':
+          description: Summary statistics, charts data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  summary:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      open: { type: integer }
+                      inProgress: { type: integer }
+                      resolved: { type: integer }
+                      closed: { type: integer }
+                      uncategorized: { type: integer }
+                  dailyTickets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date: { type: string }
+                        count: { type: integer }
+                  byCategory:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category: { type: string }
+                        count: { type: integer }
+                  avgResolutionHours: { type: number }
+                  agentWorkload:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        tickets: { type: integer }
+
+  /analytics/logs:
+    get:
+      tags: [Analytics]
+      summary: Get system audit logs (Admin only)
+      parameters:
+        - in: query
+          name: action
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Paginated system logs
+
+  # ─── SETTINGS ────────────────────────────────────────────────
+  /settings:
+    get:
+      tags: [Settings]
+      summary: Get app settings (Admin only)
+      responses:
+        '200':
+          description: Current settings
+    put:
+      tags: [Settings]
+      summary: Update app settings (Admin only)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mlConfidenceThreshold: { type: number }
+                smtpHost: { type: string }
+                smtpPort: { type: integer }
+                smtpUser: { type: string }
+                smtpPass: { type: string }
+                emailFrom: { type: string }
+                maxFileSizeMb: { type: integer }
+      responses:
+        '200':
+          description: Updated settings
+
+  /settings/test-email:
+    post:
+      tags: [Settings]
+      summary: Send a test email (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '200':
+          description: Test email sent
+
+  # ─── ML ──────────────────────────────────────────────────────
+  /ml/status:
+    get:
+      tags: [ML]
+      summary: Get ML service health and model info (Admin only)
+      responses:
+        '200':
+          description: ML service status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  healthy: { type: boolean }
+                  info:
+                    type: object
+                    properties:
+                      trained: { type: boolean }
+                      accuracy: { type: number }
+                      f1_score: { type: number }
+                      trained_at: { type: string }
+                      samples: { type: integer }
+                      categories:
+                        type: array
+                        items: { type: string }
+
+  /ml/retrain:
+    post:
+      tags: [ML]
+      summary: Trigger model retraining (Admin only)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                csvData:
+                  type: string
+                  description: Optional raw CSV content (title, description, category columns). If omitted, retrains on the default dataset.
+      responses:
+        '200':
+          description: Retraining result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accuracy: { type: number }
+                  f1_score: { type: number }
+                  samples: { type: integer }
+                  message: { type: string }
+                  trained_at: { type: string }
+        '503':
+          description: ML service unavailable
